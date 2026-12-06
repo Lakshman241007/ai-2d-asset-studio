@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
+from ai_2d_asset_studio.application.job_service import JobService
 from ai_2d_asset_studio.application.project_service import ProjectService
 from ai_2d_asset_studio.infrastructure.config import AppConfig, load_config
 from ai_2d_asset_studio.infrastructure.logging_setup import configure_logging
@@ -53,7 +54,12 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
         limit=config.recent_projects_limit,
     )
     project_service = ProjectService(recent_store=recent_store)
-    window = MainWindow(config=config, project_service=project_service)
+    job_service = JobService()
+    window = MainWindow(
+        config=config,
+        project_service=project_service,
+        job_service=job_service,
+    )
     return app, window, config
 
 

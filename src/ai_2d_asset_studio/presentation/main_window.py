@@ -1,21 +1,17 @@
-"""Main PySide6 desktop application shell for Phase 0."""
+"""Main PySide6 desktop application shell for Phase 1."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Protocol
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -24,9 +20,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_2d_asset_studio.application.job_service import JobService
 from ai_2d_asset_studio.application.project_service import ProjectService
-from ai_2d_asset_studio.domain.project import Project
+from ai_2d_asset_studio.domain.art_bible import ArtBibleProfile
+from ai_2d_asset_studio.domain.job import JobStatus
+from ai_2d_asset_studio.domain.project import Project, ProjectDefaults
+from ai_2d_asset_studio.presentation.components import StatusBadge
 from ai_2d_asset_studio.presentation.dialogs import CreateProjectDialog
+from ai_2d_asset_studio.presentation.views import (
+    ArtBibleView,
+    DashboardView,
+    JobsView,
+    ProjectSettingsView,
+    ProjectWorkspaceView,
+)
 from ai_2d_asset_studio.shared.errors import StudioError
 
 
@@ -45,7 +52,9 @@ class ShellConfig(Protocol):
     @property
     def default_projects_dir(self) -> Path: ...
 
+
 _PLANNED_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("Asset Library (Planned — Phase 2)", "Manage assets, categories, and statuses."),
     ("Source Media (Planned — Phase 3)", "Import images, videos, and archives safely."),
     ("Frame Extraction (Planned — Phase 4)", "Extract and sample video frames."),
     ("Image Refinement (Planned — Phase 5)", "Non-destructive crop, pad, and alpha cleanup."),
@@ -56,21 +65,31 @@ _PLANNED_SECTIONS: tuple[tuple[str, str], ...] = (
 
 
 class MainWindow(QMainWindow):
-    """Phase 0 desktop shell: navigation, welcome/project overview, and project actions."""
+    """Phase 1 desktop shell: navigation rail, workspace views, settings, Art Bible, and jobs."""
 
-    def __init__(self, config: ShellConfig, project_service: ProjectService) -> None:
+    def __init__(
+        self,
+        config: ShellConfig,
+        project_service: ProjectService,
+        job_service: JobService | None = None,
+    ) -> None:
         super().__init__()
         self._config = config
         self._project_service = project_service
+        self._job_service = job_service or JobService()
         self._active_project: Project | None = None
+        self._nav_buttons: dict[str, QPushButton] = {}
+        self._current_section: str = "dashboard"
 
         self.setWindowTitle(config.app_name)
         self.setMinimumSize(config.window_min_width, config.window_min_height)
 
         self._build_menu_bar()
         self._build_central_ui()
+        self._connect_signals()
         self._refresh_recent_projects()
-        self._update_view_state()
+        self._update_navigation_state()
+        self.navigate_to("dashboard")
 
     def _build_menu_bar(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
@@ -96,30 +115,63 @@ class MainWindow(QMainWindow):
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
 
+        view_menu = self.menuBar().addMenu("&Navigate")
+        for key, label, shortcut in (
+            ("dashboard", "Home / &Dashboard", "Ctrl+1"),
+            ("workspace", "Project &Workspace", "Ctrl+2"),
+            ("art_bible", "&Art Bible", "Ctrl+3"),
+            ("settings", "Project &Settings", "Ctrl+4"),
+            ("jobs", "&Jobs / Activity", "Ctrl+5"),
+        ):
+            action = QAction(label, self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(lambda _checked=False, k=key: self.navigate_to(k))
+            view_menu.addAction(action)
+
     def _build_central_ui(self) -> None:
         root = QWidget()
         root_layout = QHBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        sidebar = self._build_sidebar()
-        root_layout.addWidget(sidebar)
+        root_layout.addWidget(self._build_sidebar())
+
+        right_panel = QWidget()
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        right_layout.addWidget(self._build_top_bar())
 
         self._stack = QStackedWidget()
-        self._welcome_page = self._build_welcome_page()
-        self._project_page = self._build_project_overview_page()
-        self._stack.addWidget(self._welcome_page)
-        self._stack.addWidget(self._project_page)
+        self._dashboard_view = DashboardView()
+        self._workspace_view = ProjectWorkspaceView()
+        self._art_bible_view = ArtBibleView()
+        self._settings_view = ProjectSettingsView()
+        self._jobs_view = JobsView(self._job_service)
 
-        root_layout.addWidget(self._stack, stretch=1)
+        self._views: dict[str, QWidget] = {
+            "dashboard": self._dashboard_view,
+            "workspace": self._workspace_view,
+            "art_bible": self._art_bible_view,
+            "settings": self._settings_view,
+            "jobs": self._jobs_view,
+        }
+        for widget in self._views.values():
+            self._stack.addWidget(widget)
+
+        right_layout.addWidget(self._stack, stretch=1)
+        root_layout.addWidget(right_panel, stretch=1)
         self.setCentralWidget(root)
 
+        self._job_status_badge = StatusBadge("Jobs: Idle", variant="neutral")
+        self.statusBar().addPermanentWidget(self._job_status_badge)
         self.statusBar().showMessage("Ready — No project open")
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(250)
+        sidebar.setFixedWidth(256)
 
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(14, 16, 14, 16)
@@ -129,18 +181,27 @@ class MainWindow(QMainWindow):
         title.setObjectName("SidebarTitle")
         layout.addWidget(title)
 
-        phase_badge = QLabel("Phase 0 — Foundation")
-        phase_badge.setObjectName("SubtitleLabel")
+        phase_badge = QLabel("Phase 1 — Desktop UX Foundation")
+        phase_badge.setObjectName("MutedLabel")
         layout.addWidget(phase_badge)
 
-        workspace_header = QLabel("ACTIVE")
-        workspace_header.setObjectName("SectionHeader")
-        layout.addWidget(workspace_header)
+        nav_header = QLabel("WORKSPACE")
+        nav_header.setObjectName("SectionHeader")
+        layout.addWidget(nav_header)
 
-        workspace_btn = QPushButton("Project Workspace")
-        workspace_btn.setObjectName("NavButton")
-        workspace_btn.setProperty("active", True)
-        layout.addWidget(workspace_btn)
+        for key, label in (
+            ("dashboard", "Home / Dashboard"),
+            ("workspace", "Project Workspace"),
+            ("art_bible", "Art Bible"),
+            ("settings", "Project Settings"),
+            ("jobs", "Jobs / Activity"),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("NavButton")
+            btn.setProperty("active", False)
+            btn.clicked.connect(lambda _checked=False, k=key: self.navigate_to(k))
+            self._nav_buttons[key] = btn
+            layout.addWidget(btn)
 
         planned_header = QLabel("PLANNED MODULES")
         planned_header.setObjectName("SectionHeader")
@@ -156,163 +217,141 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return sidebar
 
-    def _build_welcome_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(36, 32, 36, 32)
-        layout.setSpacing(20)
+    def _build_top_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("TopBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(24, 10, 24, 10)
+        layout.setSpacing(10)
 
-        header = QLabel("Welcome to AI 2D Asset Studio")
-        header.setObjectName("TitleLabel")
-        layout.addWidget(header)
+        self._breadcrumb_label = QLabel("Home / Dashboard")
+        self._breadcrumb_label.setObjectName("SubtitleLabel")
+        layout.addWidget(self._breadcrumb_label, stretch=1)
 
-        subtitle = QLabel(
-            "Local-first 2D game asset production studio. Create a new project or open an "
-            "existing workspace to initialize project storage and metadata."
+        self._project_pill = StatusBadge("No Project", variant="neutral")
+        layout.addWidget(self._project_pill)
+        return bar
+
+    def _connect_signals(self) -> None:
+        self._dashboard_view.create_project_requested.connect(self._on_create_project)
+        self._dashboard_view.open_project_requested.connect(self._on_open_project_dialog)
+        self._dashboard_view.open_recent_requested.connect(self._open_project_path)
+        self._dashboard_view.refresh_requested.connect(self._refresh_recent_projects)
+
+        self._workspace_view.open_settings_requested.connect(
+            lambda: self.navigate_to("settings")
         )
-        subtitle.setObjectName("SubtitleLabel")
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
-
-        action_row = QHBoxLayout()
-        create_btn = QPushButton("Create Project")
-        create_btn.setObjectName("PrimaryButton")
-        create_btn.clicked.connect(self._on_create_project)
-
-        open_btn = QPushButton("Open Project...")
-        open_btn.clicked.connect(self._on_open_project_dialog)
-
-        action_row.addWidget(create_btn)
-        action_row.addWidget(open_btn)
-        action_row.addStretch(1)
-        layout.addLayout(action_row)
-
-        recent_card = QFrame()
-        recent_card.setObjectName("Card")
-        recent_layout = QVBoxLayout(recent_card)
-        recent_layout.setContentsMargins(18, 16, 18, 16)
-        recent_layout.setSpacing(10)
-
-        recent_title = QLabel("Recent Projects")
-        recent_title.setObjectName("SidebarTitle")
-        recent_layout.addWidget(recent_title)
-
-        self._recent_list = QListWidget()
-        self._recent_list.itemDoubleClicked.connect(self._on_recent_item_activated)
-        recent_layout.addWidget(self._recent_list)
-
-        self._recent_empty_label = QLabel(
-            "No recent projects yet. Create a new project or open an existing folder."
+        self._workspace_view.open_art_bible_requested.connect(
+            lambda: self.navigate_to("art_bible")
         )
-        self._recent_empty_label.setObjectName("EmptyStateLabel")
-        self._recent_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        recent_layout.addWidget(self._recent_empty_label)
+        self._workspace_view.open_jobs_requested.connect(lambda: self.navigate_to("jobs"))
+        self._workspace_view.close_project_requested.connect(self._on_close_project)
 
-        open_recent_row = QHBoxLayout()
-        self._open_selected_btn = QPushButton("Open Selected")
-        self._open_selected_btn.clicked.connect(self._on_open_selected_recent)
-        open_recent_row.addStretch(1)
-        open_recent_row.addWidget(self._open_selected_btn)
-        recent_layout.addLayout(open_recent_row)
+        self._settings_view.save_requested.connect(self._on_save_settings)
+        self._settings_view.dirty_changed.connect(self._on_dirty_changed)
 
-        layout.addWidget(recent_card, stretch=1)
-        return page
+        self._art_bible_view.save_requested.connect(self._on_save_art_bible)
+        self._art_bible_view.dirty_changed.connect(self._on_dirty_changed)
 
-    def _build_project_overview_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(36, 32, 36, 32)
-        layout.setSpacing(18)
+        self._job_service.job_updated.connect(self._on_job_updated)
 
-        header_row = QHBoxLayout()
-        self._project_title_label = QLabel("Project")
-        self._project_title_label.setObjectName("TitleLabel")
-        header_row.addWidget(self._project_title_label)
-        header_row.addStretch(1)
+    def navigate_to(self, section: str) -> bool:
+        """Navigate to a named workspace section, checking unsaved changes first."""
+        if section not in self._views:
+            return False
+        if section in {"workspace", "art_bible", "settings"} and self._active_project is None:
+            return False
+        if section != self._current_section and not self._confirm_leave_current_section():
+            return False
 
-        close_btn = QPushButton("Close Project")
-        close_btn.clicked.connect(self._on_close_project)
-        header_row.addWidget(close_btn)
-        layout.addLayout(header_row)
+        self._current_section = section
+        self._stack.setCurrentWidget(self._views[section])
+        for key, btn in self._nav_buttons.items():
+            btn.setProperty("active", key == section)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
-        card = QFrame()
-        card.setObjectName("Card")
-        form = QFormLayout(card)
-        form.setContentsMargins(20, 18, 20, 18)
-        form.setSpacing(10)
+        self._update_top_bar()
+        return True
 
-        self._project_id_value = QLabel()
-        self._project_path_value = QLabel()
-        self._project_schema_value = QLabel()
-        self._project_created_value = QLabel()
-        self._project_defaults_value = QLabel()
+    def _confirm_leave_current_section(self) -> bool:
+        if self._current_section == "settings":
+            return self._settings_view.confirm_leave()
+        if self._current_section == "art_bible":
+            return self._art_bible_view.confirm_leave()
+        return True
 
-        for lbl in (
-            self._project_id_value,
-            self._project_path_value,
-            self._project_schema_value,
-            self._project_created_value,
-            self._project_defaults_value,
-        ):
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-
-        form.addRow("Project ID:", self._project_id_value)
-        form.addRow("Root Path:", self._project_path_value)
-        form.addRow("Schema Version:", self._project_schema_value)
-        form.addRow("Created (UTC):", self._project_created_value)
-        form.addRow("Defaults:", self._project_defaults_value)
-
-        layout.addWidget(card)
-
-        notice = QLabel(
-            "Phase 0 foundation active: project metadata, directory layout, and SQLite "
-            "storage are initialized. Asset registry, media import, extraction, and export "
-            "modules will be enabled in subsequent phases."
+    def _has_any_unsaved_changes(self) -> bool:
+        return (
+            self._settings_view.has_unsaved_changes()
+            or self._art_bible_view.has_unsaved_changes()
         )
-        notice.setObjectName("SubtitleLabel")
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
-        layout.addStretch(1)
-        return page
 
-    def _refresh_recent_projects(self) -> None:
-        self._recent_list.clear()
-        entries = self._project_service.list_recent_projects()
-        has_entries = len(entries) > 0
-        self._recent_list.setVisible(has_entries)
-        self._recent_empty_label.setVisible(not has_entries)
-        self._open_selected_btn.setEnabled(has_entries)
+    def _confirm_discard_all_unsaved(self) -> bool:
+        if not self._settings_view.confirm_leave():
+            return False
+        return self._art_bible_view.confirm_leave()
 
-        for entry in entries:
-            item = QListWidgetItem(f"{entry.name}  —  {entry.root_path}")
-            item.setData(Qt.ItemDataRole.UserRole, str(entry.root_path))
-            self._recent_list.addItem(item)
+    def _update_navigation_state(self) -> None:
+        has_project = self._active_project is not None
+        for key in ("workspace", "art_bible", "settings"):
+            self._nav_buttons[key].setEnabled(has_project)
+        self._close_action.setEnabled(has_project)
+        self._update_top_bar()
 
-    def _update_view_state(self) -> None:
+    def _update_top_bar(self) -> None:
+        section_titles = {
+            "dashboard": "Home / Dashboard",
+            "workspace": "Project Workspace",
+            "art_bible": "Art Bible",
+            "settings": "Project Settings",
+            "jobs": "Jobs / Activity",
+        }
+        title = section_titles.get(self._current_section, self._current_section)
         if self._active_project is None:
-            self._stack.setCurrentWidget(self._welcome_page)
-            self._close_action.setEnabled(False)
-            self.statusBar().showMessage("Ready — No project open")
+            self._breadcrumb_label.setText(title)
+            self._project_pill.setText("No Project")
+            self._project_pill.set_variant("neutral")
             return
 
-        proj = self._active_project
-        self._project_title_label.setText(proj.name)
-        self._project_id_value.setText(proj.id)
-        self._project_path_value.setText(str(proj.root_path))
-        self._project_schema_value.setText(str(proj.schema_version))
-        self._project_created_value.setText(proj.created_at.isoformat())
-        self._project_defaults_value.setText(
-            f"style={proj.defaults.art_style}, "
-            f"perspective={proj.defaults.perspective}, "
-            f"engine={proj.defaults.target_engine}, "
-            f"fps={proj.defaults.fps}"
-        )
+        self._breadcrumb_label.setText(f"{self._active_project.name}  ›  {title}")
+        if self._has_any_unsaved_changes():
+            self._project_pill.setText("Unsaved Changes")
+            self._project_pill.set_variant("warning")
+        else:
+            self._project_pill.setText(self._active_project.name)
+            self._project_pill.set_variant("success")
 
-        self._stack.setCurrentWidget(self._project_page)
-        self._close_action.setEnabled(True)
-        self.statusBar().showMessage(f"Active project: {proj.name} ({proj.root_path})")
+    def _on_dirty_changed(self, _dirty: bool) -> None:
+        if self._active_project is not None:
+            self._workspace_view.set_project(
+                self._active_project, dirty=self._has_any_unsaved_changes()
+            )
+        self._update_top_bar()
+
+    def _refresh_recent_projects(self) -> None:
+        entries = self._project_service.list_recent_projects()
+        self._dashboard_view.set_recent_projects(entries)
+
+    def _bind_active_project(self, project: Project | None) -> None:
+        self._active_project = project
+        self._workspace_view.set_project(project)
+        self._settings_view.set_project(project)
+
+        if project is None:
+            self._art_bible_view.set_profile(None)
+            self.statusBar().showMessage("Ready — No project open")
+        else:
+            profile = self._project_service.get_art_bible(project)
+            self._art_bible_view.set_profile(profile, str(project.root_path))
+            self.statusBar().showMessage(f"Active project: {project.name} ({project.root_path})")
+
+        self._update_navigation_state()
 
     def _on_create_project(self) -> None:
+        if self._active_project is not None and not self._confirm_discard_all_unsaved():
+            return
+
         dialog = CreateProjectDialog(self._config.default_projects_dir, parent=self)
         while dialog.exec() == QDialog.DialogCode.Accepted:
             try:
@@ -325,44 +364,108 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(dialog, "Could Not Create Project", str(exc))
                 continue
 
-            self._active_project = project
+            self._dashboard_view.clear_banner()
+            self._bind_active_project(project)
             self._refresh_recent_projects()
-            self._update_view_state()
+            self.navigate_to("workspace")
+            self.statusBar().showMessage(f"Created project '{project.name}'", 5000)
             break
 
     def _on_open_project_dialog(self) -> None:
+        if self._active_project is not None and not self._confirm_discard_all_unsaved():
+            return
+
         start_dir = str(self._config.default_projects_dir)
         chosen = QFileDialog.getExistingDirectory(
             self,
             "Open Existing AI 2D Asset Studio Project",
             start_dir,
         )
-        if not chosen:
-            return
-        self._open_project_path(Path(chosen))
-
-    def _on_recent_item_activated(self, item: QListWidgetItem) -> None:
-        raw_path = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(raw_path, str) and raw_path:
-            self._open_project_path(Path(raw_path))
-
-    def _on_open_selected_recent(self) -> None:
-        item = self._recent_list.currentItem()
-        if item is not None:
-            self._on_recent_item_activated(item)
+        if chosen:
+            self._open_project_path(Path(chosen))
 
     def _open_project_path(self, path: Path) -> None:
+        if self._active_project is not None and not self._confirm_discard_all_unsaved():
+            return
+
         try:
             project = self._project_service.open_project(path)
         except StudioError as exc:
+            self._dashboard_view.show_error(str(exc))
+            self._refresh_recent_projects()
             QMessageBox.critical(self, "Could Not Open Project", str(exc))
             return
 
-        self._active_project = project
+        self._dashboard_view.clear_banner()
+        self._bind_active_project(project)
         self._refresh_recent_projects()
-        self._update_view_state()
+        self.navigate_to("workspace")
+        self.statusBar().showMessage(f"Opened project '{project.name}'", 5000)
 
     def _on_close_project(self) -> None:
-        self._active_project = None
+        if not self._confirm_discard_all_unsaved():
+            return
+        self._bind_active_project(None)
         self._refresh_recent_projects()
-        self._update_view_state()
+        self.navigate_to("dashboard")
+
+    def _on_save_settings(self, defaults: ProjectDefaults) -> None:
+        if self._active_project is None:
+            return
+        try:
+            updated = self._project_service.update_project_settings(self._active_project, defaults)
+        except StudioError as exc:
+            self._settings_view.show_error(str(exc))
+            return
+
+        self._active_project = updated
+        self._settings_view.mark_saved(updated)
+        self._workspace_view.set_project(updated, dirty=self._has_any_unsaved_changes())
+        self._update_top_bar()
+        self.statusBar().showMessage("Project settings saved", 4000)
+
+    def _on_save_art_bible(self, profile: ArtBibleProfile) -> None:
+        if self._active_project is None:
+            return
+        try:
+            saved = self._project_service.save_art_bible(self._active_project, profile)
+        except StudioError as exc:
+            self._art_bible_view.show_error(str(exc))
+            return
+
+        self._art_bible_view.mark_saved(saved)
+        self._update_top_bar()
+        self.statusBar().showMessage("Art Bible saved", 4000)
+
+    def _on_job_updated(self, job_id: str) -> None:
+        jobs = self._job_service.list_jobs()
+        active = [j for j in jobs if not j.is_terminal]
+        if active:
+            self._job_status_badge.setText(f"Jobs: {len(active)} active")
+            self._job_status_badge.set_variant("info")
+        else:
+            job = self._job_service.get_job(job_id)
+            if job is not None and job.status == JobStatus.FAILED:
+                self._job_status_badge.setText("Jobs: Last failed")
+                self._job_status_badge.set_variant("error")
+            else:
+                self._job_status_badge.setText("Jobs: Idle")
+                self._job_status_badge.set_variant("neutral")
+
+        changed_job = self._job_service.get_job(job_id)
+        if changed_job is not None and changed_job.is_terminal:
+            self.statusBar().showMessage(
+                f"{changed_job.display_name}: {changed_job.status.value}", 4000
+            )
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Guard unsaved changes and cleanly shut down background workers on exit."""
+        if not self._confirm_discard_all_unsaved():
+            event.ignore()
+            return
+        self._job_service.shutdown()
+        event.accept()
+
+    def active_project(self) -> Project | None:
+        """Return the currently open Project, if any."""
+        return self._active_project

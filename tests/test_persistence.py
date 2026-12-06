@@ -94,36 +94,37 @@ def test_failed_multi_statement_migration_rolls_back_atomically_and_retries(
     db_path = tmp_path / "atomic.sqlite"
     initialize_database(db_path)
 
-    broken_m2 = Migration(
-        version=2,
+    next_version = LATEST_DB_SCHEMA_VERSION + 1
+    broken_next = Migration(
+        version=next_version,
         description="Broken migration",
         statements=(
-            "CREATE TABLE temp_m2 (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE temp_m_next (id INTEGER PRIMARY KEY)",
             "CREATE TABLE broken (",
         ),
     )
-    fixed_m2 = Migration(
-        version=2,
+    fixed_next = Migration(
+        version=next_version,
         description="Fixed migration",
-        statements=("CREATE TABLE temp_m2 (id INTEGER PRIMARY KEY)",),
+        statements=("CREATE TABLE temp_m_next (id INTEGER PRIMARY KEY)",),
     )
 
     conn = create_connection(db_path)
     try:
         with pytest.raises(StorageError):
-            apply_migrations(conn, migrations=(*MIGRATIONS, broken_m2))
+            apply_migrations(conn, migrations=(*MIGRATIONS, broken_next))
 
         assert get_schema_version(conn) == LATEST_DB_SCHEMA_VERSION
         row = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'temp_m2'"
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'temp_m_next'"
         ).fetchone()
         assert row is None
 
         # Database remains usable and retrying a corrected migration succeeds.
-        new_version = apply_migrations(conn, migrations=(*MIGRATIONS, fixed_m2))
-        assert new_version == 2
+        new_version = apply_migrations(conn, migrations=(*MIGRATIONS, fixed_next))
+        assert new_version == next_version
         row_after = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'temp_m2'"
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'temp_m_next'"
         ).fetchone()
         assert row_after is not None
     finally:
@@ -140,12 +141,12 @@ def test_verify_project_database_supports_current_older_and_rejects_future(
     # Current supported schema
     assert repo.verify_project_database(db_path) == LATEST_DB_SCHEMA_VERSION
 
-    # Older supported schema (DB at v1 while latest supported is v2)
+    # Older supported schema (DB at current while latest supported is +1)
     monkeypatch.setattr(
         "ai_2d_asset_studio.infrastructure.database.LATEST_DB_SCHEMA_VERSION",
         LATEST_DB_SCHEMA_VERSION + 1,
     )
-    assert repo.verify_project_database(db_path) == 1
+    assert repo.verify_project_database(db_path) == LATEST_DB_SCHEMA_VERSION
 
     # Unsupported future schema
     monkeypatch.undo()

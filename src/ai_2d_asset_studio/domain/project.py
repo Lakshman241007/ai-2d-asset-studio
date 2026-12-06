@@ -82,16 +82,30 @@ def resolve_project_root(name: str, parent_dir: Path) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class ProjectDefaults:
-    """Project-level default settings for style, perspective, and export target."""
+    """Project-level default settings for style, perspective, canvas, and export target."""
 
     art_style: str = "unspecified"
     perspective: str = "unspecified"
     target_engine: str = "generic"
     fps: int = 12
+    description: str = ""
+    canvas_width: int | None = None
+    canvas_height: int | None = None
+    transparency_mode: str = "alpha_rgba"
 
     def __post_init__(self) -> None:
         if self.fps <= 0 or self.fps > 240:
             raise ValidationError("Default FPS must be between 1 and 240.")
+        if (self.canvas_width is None) != (self.canvas_height is None):
+            raise ValidationError("Both canvas width and canvas height must be set together.")
+        if self.canvas_width is not None and (
+            self.canvas_width < 1 or self.canvas_width > 16384
+        ):
+            raise ValidationError("Canvas width must be between 1 and 16384 pixels.")
+        if self.canvas_height is not None and (
+            self.canvas_height < 1 or self.canvas_height > 16384
+        ):
+            raise ValidationError("Canvas height must be between 1 and 16384 pixels.")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize defaults to a JSON-compatible dictionary."""
@@ -100,6 +114,10 @@ class ProjectDefaults:
             "perspective": self.perspective,
             "target_engine": self.target_engine,
             "fps": self.fps,
+            "description": self.description,
+            "canvas_width": self.canvas_width,
+            "canvas_height": self.canvas_height,
+            "transparency_mode": self.transparency_mode,
         }
 
     @classmethod
@@ -114,11 +132,26 @@ class ProjectDefaults:
         perspective = data.get("perspective", "unspecified")
         target_engine = data.get("target_engine", "generic")
         fps = data.get("fps", 12)
+        description = data.get("description", "")
+        canvas_width = data.get("canvas_width")
+        canvas_height = data.get("canvas_height")
+        transparency_mode = data.get("transparency_mode", "alpha_rgba")
 
-        if not all(isinstance(v, str) for v in (art_style, perspective, target_engine)):
+        if not all(
+            isinstance(v, str)
+            for v in (art_style, perspective, target_engine, description, transparency_mode)
+        ):
             raise CorruptProjectError("Project defaults string fields must be strings.")
         if isinstance(fps, bool) or not isinstance(fps, int):
             raise CorruptProjectError("Project defaults 'fps' must be an integer.")
+        for dim_name, dim_val in (
+            ("canvas_width", canvas_width),
+            ("canvas_height", canvas_height),
+        ):
+            if dim_val is not None and (isinstance(dim_val, bool) or not isinstance(dim_val, int)):
+                raise CorruptProjectError(
+                    f"Project defaults '{dim_name}' must be an integer or null."
+                )
 
         try:
             return cls(
@@ -126,6 +159,10 @@ class ProjectDefaults:
                 perspective=perspective,
                 target_engine=target_engine,
                 fps=fps,
+                description=description,
+                canvas_width=canvas_width,
+                canvas_height=canvas_height,
+                transparency_mode=transparency_mode,
             )
         except ValidationError as exc:
             raise CorruptProjectError(str(exc)) from exc
@@ -162,6 +199,11 @@ class Project:
             updated_at=now,
             defaults=defaults or ProjectDefaults(),
         )
+
+    def update_defaults(self, defaults: ProjectDefaults) -> None:
+        """Update project defaults and refresh the updated_at timestamp."""
+        self.defaults = defaults
+        self.updated_at = utc_now()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize project metadata for project.json storage."""

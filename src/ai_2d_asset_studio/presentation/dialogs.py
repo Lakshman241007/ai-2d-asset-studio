@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_2d_asset_studio.domain.art_bible import ART_STYLE_PRESETS, PERSPECTIVE_PRESETS
 from ai_2d_asset_studio.domain.project import ProjectDefaults
 from ai_2d_asset_studio.shared.errors import ValidationError
 
@@ -43,14 +44,16 @@ class CreateProjectDialog(QDialog):
         location_row.addWidget(browse_button)
 
         self._art_style_combo = QComboBox()
-        self._art_style_combo.addItems(
-            ["unspecified", "pixel_art", "hand_painted", "vector_clean", "chibi_2d"]
-        )
+        self._art_style_combo.addItem("Unspecified", "unspecified")
+        for key, label in ART_STYLE_PRESETS.items():
+            if key != "custom":
+                self._art_style_combo.addItem(label, key)
 
         self._perspective_combo = QComboBox()
-        self._perspective_combo.addItems(
-            ["unspecified", "side_scroller", "top_down", "isometric", "ui_flat"]
-        )
+        self._perspective_combo.addItem("Unspecified", "unspecified")
+        for key, label in PERSPECTIVE_PRESETS.items():
+            if key != "custom":
+                self._perspective_combo.addItem(label, key)
 
         self._engine_combo = QComboBox()
         self._engine_combo.addItems(["generic", "roblox", "godot", "unity"])
@@ -119,8 +122,8 @@ class CreateProjectDialog(QDialog):
     def project_defaults(self) -> ProjectDefaults:
         """Return the selected ProjectDefaults."""
         return ProjectDefaults(
-            art_style=self._art_style_combo.currentText(),
-            perspective=self._perspective_combo.currentText(),
+            art_style=str(self._art_style_combo.currentData()),
+            perspective=str(self._perspective_combo.currentData()),
             target_engine=self._engine_combo.currentText(),
             fps=self._fps_spin.value(),
         )

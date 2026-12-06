@@ -49,6 +49,30 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=2,
+        description="Add art_bibles table for project-level style and perspective profiles",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS art_bibles (
+                project_id TEXT PRIMARY KEY,
+                visual_direction TEXT NOT NULL DEFAULT '',
+                art_style TEXT NOT NULL DEFAULT 'modern_hd_pixel_art',
+                custom_art_style TEXT NOT NULL DEFAULT '',
+                perspective TEXT NOT NULL DEFAULT 'side_scroller',
+                custom_perspective TEXT NOT NULL DEFAULT '',
+                palette_notes TEXT NOT NULL DEFAULT '',
+                lighting_notes TEXT NOT NULL DEFAULT '',
+                outline_notes TEXT NOT NULL DEFAULT '',
+                texture_notes TEXT NOT NULL DEFAULT '',
+                character_consistency_notes TEXT NOT NULL DEFAULT '',
+                reference_paths_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            )
+            """,
+        ),
+    ),
 )
 
 LATEST_DB_SCHEMA_VERSION = MIGRATIONS[-1].version
