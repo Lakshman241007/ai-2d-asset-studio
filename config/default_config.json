@@ -1,0 +1,8 @@
+{
+  "app_name": "AI 2D Asset Studio",
+  "log_level": "INFO",
+  "recent_projects_limit": 10,
+  "default_projects_dir": "",
+  "window_min_width": 1024,
+  "window_min_height": 680
+}
