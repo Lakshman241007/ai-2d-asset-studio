@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QWidget
 
 from ai_2d_asset_studio.application.job_service import JobService
 from ai_2d_asset_studio.application.project_service import ProjectService
@@ -227,7 +227,12 @@ def test_settings_reset_invalid_canvas_and_navigation_close_guards(
     assert window.navigate_to("art_bible") is False
 
     # Missing/invalid project path shows dashboard error banner
-    monkeypatch.setattr(QMessageBox, "critical", lambda *_a: QMessageBox.StandardButton.Ok)
+    def _fake_critical(
+        _parent: QWidget | None, _title: str, _text: str
+    ) -> QMessageBox.StandardButton:
+        return QMessageBox.StandardButton.Ok
+
+    monkeypatch.setattr(QMessageBox, "critical", _fake_critical)
     window._open_project_path(tmp_path / "NonExistentProject")
     assert window._dashboard_view._banner.isVisible()
 
@@ -246,11 +251,16 @@ def test_settings_reset_invalid_canvas_and_navigation_close_guards(
     # Make dirty and cancel navigation / close
     sview._description_edit.setPlainText("Unsaved edit")
     assert sview.has_unsaved_changes()
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        lambda *_a, **_kw: QMessageBox.StandardButton.Cancel,
-    )
+
+    def _fake_warning_cancel(
+        _parent: QWidget | None,
+        _title: str,
+        _text: str,
+        *_buttons: QMessageBox.StandardButton,
+    ) -> QMessageBox.StandardButton:
+        return QMessageBox.StandardButton.Cancel
+
+    monkeypatch.setattr(QMessageBox, "warning", _fake_warning_cancel)
     assert window.navigate_to("dashboard") is False
 
     close_event = QCloseEvent()
@@ -258,11 +268,15 @@ def test_settings_reset_invalid_canvas_and_navigation_close_guards(
     assert not close_event.isAccepted()
 
     # Now discard and close cleanly
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        lambda *_a, **_kw: QMessageBox.StandardButton.Discard,
-    )
+    def _fake_warning_discard(
+        _parent: QWidget | None,
+        _title: str,
+        _text: str,
+        *_buttons: QMessageBox.StandardButton,
+    ) -> QMessageBox.StandardButton:
+        return QMessageBox.StandardButton.Discard
+
+    monkeypatch.setattr(QMessageBox, "warning", _fake_warning_discard)
     window.closeEvent(close_event)
     assert close_event.isAccepted()
 
@@ -315,10 +329,13 @@ def test_jobs_view_in_place_updates_sections_cancel_visibility_and_error_expansi
     assert jview._completed_layout.count() == 1
 
     # Non-cancellable failing job: cancel hidden, error summary expandable
+    def _raise_boom(_ctx: JobContext) -> None:
+        raise RuntimeError("Boom!")
+
     fail_job = job_service.submit_job(
         "t2",
         "Non-cancellable Fail",
-        lambda _ctx: (_ for _ in ()).throw(RuntimeError("Boom!")),
+        _raise_boom,
         cancellable=False,
     )
     assert not jview._rows[fail_job.id]._cancel_btn.isVisible()

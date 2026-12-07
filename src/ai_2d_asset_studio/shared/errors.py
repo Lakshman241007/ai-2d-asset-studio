@@ -31,3 +31,7 @@ class StorageError(StudioError):
 
 class ConfigurationError(StudioError):
     """Raised when application configuration cannot be loaded or validated."""
+
+
+class DuplicateAssetError(StudioError):
+    """Raised when an asset with an identical SHA-256 already exists in the project."""

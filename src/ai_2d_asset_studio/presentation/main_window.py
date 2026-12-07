@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -20,15 +21,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_2d_asset_studio.application.asset_service import AssetService
 from ai_2d_asset_studio.application.job_service import JobService
+from ai_2d_asset_studio.application.media_import_service import (
+    ImportBatchResult,
+    ImportSummary,
+    MediaImportService,
+)
 from ai_2d_asset_studio.application.project_service import ProjectService
 from ai_2d_asset_studio.domain.art_bible import ArtBibleProfile
 from ai_2d_asset_studio.domain.job import JobStatus
 from ai_2d_asset_studio.domain.project import Project, ProjectDefaults
+from ai_2d_asset_studio.infrastructure.job_runner import JobContext
 from ai_2d_asset_studio.presentation.components import StatusBadge
-from ai_2d_asset_studio.presentation.dialogs import CreateProjectDialog
+from ai_2d_asset_studio.presentation.dialogs import CreateProjectDialog, ImportSummaryDialog
 from ai_2d_asset_studio.presentation.views import (
     ArtBibleView,
+    AssetLibraryView,
     DashboardView,
     JobsView,
     ProjectSettingsView,
@@ -54,8 +63,7 @@ class ShellConfig(Protocol):
 
 
 _PLANNED_SECTIONS: tuple[tuple[str, str], ...] = (
-    ("Asset Library (Planned — Phase 2)", "Manage assets, categories, and statuses."),
-    ("Source Media (Planned — Phase 3)", "Import images, videos, and archives safely."),
+    ("Source Media (Planned — Phase 3)", "External provider and archive import workflows."),
     ("Frame Extraction (Planned — Phase 4)", "Extract and sample video frames."),
     ("Image Refinement (Planned — Phase 5)", "Non-destructive crop, pad, and alpha cleanup."),
     ("Animation Studio (Planned — Phase 6)", "Timeline, playback, and pivot editing."),
@@ -65,24 +73,36 @@ _PLANNED_SECTIONS: tuple[tuple[str, str], ...] = (
 
 
 class MainWindow(QMainWindow):
-    """Phase 1 desktop shell: navigation rail, workspace views, settings, Art Bible, and jobs."""
+    """Phase 2 desktop shell: navigation rail, Asset Library, workspace, settings, Art Bible."""
+
+    _probe_ready = Signal(object, object)
+    _import_completed = Signal(object)
+    _thumbnail_regenerated = Signal(str)
 
     def __init__(
         self,
         config: ShellConfig,
         project_service: ProjectService,
         job_service: JobService | None = None,
+        asset_service: AssetService | None = None,
+        import_service: MediaImportService | None = None,
     ) -> None:
         super().__init__()
         self._config = config
         self._project_service = project_service
         self._job_service = job_service or JobService()
+        self._asset_service = asset_service or AssetService()
+        self._import_service = import_service or MediaImportService()
         self._active_project: Project | None = None
         self._nav_buttons: dict[str, QPushButton] = {}
         self._current_section: str = "dashboard"
 
         self.setWindowTitle(config.app_name)
         self.setMinimumSize(config.window_min_width, config.window_min_height)
+
+        self._breadcrumb_label = QLabel("Home / Dashboard")
+        self._breadcrumb_label.setObjectName("SubtitleLabel")
+        self._project_pill = StatusBadge("No Project", variant="neutral")
 
         self._build_menu_bar()
         self._build_central_ui()
@@ -108,6 +128,11 @@ class MainWindow(QMainWindow):
         self._close_action.triggered.connect(self._on_close_project)
         file_menu.addAction(self._close_action)
 
+        self._import_action = QAction("&Import Media...", self)
+        self._import_action.setShortcut(QKeySequence("Ctrl+I"))
+        self._import_action.triggered.connect(self._on_import_media_requested)
+        file_menu.addAction(self._import_action)
+
         file_menu.addSeparator()
 
         exit_action = QAction("E&xit", self)
@@ -119,9 +144,10 @@ class MainWindow(QMainWindow):
         for key, label, shortcut in (
             ("dashboard", "Home / &Dashboard", "Ctrl+1"),
             ("workspace", "Project &Workspace", "Ctrl+2"),
-            ("art_bible", "&Art Bible", "Ctrl+3"),
-            ("settings", "Project &Settings", "Ctrl+4"),
-            ("jobs", "&Jobs / Activity", "Ctrl+5"),
+            ("assets", "Asset &Library", "Ctrl+3"),
+            ("art_bible", "&Art Bible", "Ctrl+4"),
+            ("settings", "Project &Settings", "Ctrl+5"),
+            ("jobs", "&Jobs / Activity", "Ctrl+6"),
         ):
             action = QAction(label, self)
             action.setShortcut(QKeySequence(shortcut))
@@ -146,6 +172,7 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self._dashboard_view = DashboardView()
         self._workspace_view = ProjectWorkspaceView()
+        self._asset_library_view = AssetLibraryView(self._asset_service)
         self._art_bible_view = ArtBibleView()
         self._settings_view = ProjectSettingsView()
         self._jobs_view = JobsView(self._job_service)
@@ -153,6 +180,7 @@ class MainWindow(QMainWindow):
         self._views: dict[str, QWidget] = {
             "dashboard": self._dashboard_view,
             "workspace": self._workspace_view,
+            "assets": self._asset_library_view,
             "art_bible": self._art_bible_view,
             "settings": self._settings_view,
             "jobs": self._jobs_view,
@@ -192,6 +220,7 @@ class MainWindow(QMainWindow):
         for key, label in (
             ("dashboard", "Home / Dashboard"),
             ("workspace", "Project Workspace"),
+            ("assets", "Asset Library"),
             ("art_bible", "Art Bible"),
             ("settings", "Project Settings"),
             ("jobs", "Jobs / Activity"),
@@ -224,11 +253,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(24, 10, 24, 10)
         layout.setSpacing(10)
 
-        self._breadcrumb_label = QLabel("Home / Dashboard")
-        self._breadcrumb_label.setObjectName("SubtitleLabel")
         layout.addWidget(self._breadcrumb_label, stretch=1)
-
-        self._project_pill = StatusBadge("No Project", variant="neutral")
         layout.addWidget(self._project_pill)
         return bar
 
@@ -253,13 +278,24 @@ class MainWindow(QMainWindow):
         self._art_bible_view.save_requested.connect(self._on_save_art_bible)
         self._art_bible_view.dirty_changed.connect(self._on_dirty_changed)
 
+        self._asset_library_view.import_requested.connect(self._on_import_media_requested)
+        self._asset_library_view.regenerate_preview_requested.connect(
+            self._on_regenerate_thumbnail_requested
+        )
+        self._probe_ready.connect(self._on_probe_summary_ready)
+        self._import_completed.connect(self._on_import_batch_completed)
+        self._thumbnail_regenerated.connect(self._on_thumbnail_regenerated)
+
         self._job_service.job_updated.connect(self._on_job_updated)
 
     def navigate_to(self, section: str) -> bool:
         """Navigate to a named workspace section, checking unsaved changes first."""
         if section not in self._views:
             return False
-        if section in {"workspace", "art_bible", "settings"} and self._active_project is None:
+        if (
+            section in {"workspace", "assets", "art_bible", "settings"}
+            and self._active_project is None
+        ):
             return False
         if section != self._current_section and not self._confirm_leave_current_section():
             return False
@@ -294,15 +330,17 @@ class MainWindow(QMainWindow):
 
     def _update_navigation_state(self) -> None:
         has_project = self._active_project is not None
-        for key in ("workspace", "art_bible", "settings"):
+        for key in ("workspace", "assets", "art_bible", "settings"):
             self._nav_buttons[key].setEnabled(has_project)
         self._close_action.setEnabled(has_project)
+        self._import_action.setEnabled(has_project)
         self._update_top_bar()
 
     def _update_top_bar(self) -> None:
         section_titles = {
             "dashboard": "Home / Dashboard",
             "workspace": "Project Workspace",
+            "assets": "Asset Library",
             "art_bible": "Art Bible",
             "settings": "Project Settings",
             "jobs": "Jobs / Activity",
@@ -340,10 +378,13 @@ class MainWindow(QMainWindow):
 
         if project is None:
             self._art_bible_view.set_profile(None)
+            self._asset_library_view.set_project(None)
             self.statusBar().showMessage("Ready — No project open")
         else:
             profile = self._project_service.get_art_bible(project)
             self._art_bible_view.set_profile(profile, str(project.root_path))
+            consistency = self._asset_service.scan_consistency(project, mark_missing=True)
+            self._asset_library_view.set_project(project, consistency=consistency)
             self.statusBar().showMessage(f"Active project: {project.name} ({project.root_path})")
 
         self._update_navigation_state()
@@ -465,6 +506,95 @@ class MainWindow(QMainWindow):
             return
         self._job_service.shutdown()
         event.accept()
+
+    def _on_import_media_requested(self) -> None:
+        if self._active_project is None:
+            return
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Import Media into Project",
+            str(self._active_project.root_path),
+            "Media Files (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff "
+            "*.mp4 *.mov *.webm *.avi *.mkv);;All Files (*)",
+        )
+        if not files:
+            return
+        self.start_import_paths([Path(f) for f in files])
+
+    def start_import_paths(self, paths: list[Path]) -> None:
+        """Probe selected paths off the UI thread and present ImportSummaryDialog."""
+        project = self._active_project
+        if project is None or not paths:
+            return
+
+        self.statusBar().showMessage(f"Inspecting {len(paths)} selected file(s)...")
+
+        def _probe_task(ctx: JobContext) -> None:
+            summary = self._import_service.prepare_import_summary(
+                project,
+                paths,
+                cancel_check=ctx.check_cancelled,
+            )
+            self._probe_ready.emit(project, summary)
+
+        self._job_service.submit_job(
+            kind="media_probe",
+            display_name=f"Inspect {len(paths)} media file(s)",
+            task=_probe_task,
+            cancellable=True,
+        )
+
+    def _on_probe_summary_ready(self, project: Project, summary: ImportSummary) -> None:
+        if self._active_project is None or self._active_project.id != project.id:
+            return
+
+        dialog = ImportSummaryDialog(summary, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.statusBar().showMessage("Import cancelled", 4000)
+            return
+
+        category = dialog.selected_category()
+        self._import_service.submit_import_job(
+            project,
+            summary,
+            category=category,
+            job_service=self._job_service,
+            on_complete=lambda res: self._import_completed.emit(res),
+        )
+        self.navigate_to("assets")
+
+    def _on_import_batch_completed(self, result: ImportBatchResult) -> None:
+        self._asset_library_view.refresh()
+        msg = (
+            f"Import complete: {len(result.imported_assets)} imported, "
+            f"{result.skipped_duplicates} duplicate(s), "
+            f"{len(result.failed_items)} failed"
+        )
+        if result.cancelled:
+            msg += " (cancelled)"
+        self.statusBar().showMessage(msg, 6000)
+
+    def _on_regenerate_thumbnail_requested(self, asset_id: str) -> None:
+        project = self._active_project
+        if project is None:
+            return
+
+        def _regen_task(ctx: JobContext) -> None:
+            ctx.report_progress(20, "Regenerating preview thumbnail...")
+            self._asset_service.regenerate_thumbnail(project, asset_id)
+            ctx.report_progress(100, "Preview regenerated")
+            self._thumbnail_regenerated.emit(asset_id)
+
+        self._job_service.submit_job(
+            kind="thumbnail_regenerate",
+            display_name="Regenerate asset preview",
+            task=_regen_task,
+            cancellable=False,
+        )
+
+    def _on_thumbnail_regenerated(self, asset_id: str) -> None:
+        self._asset_library_view.invalidate_thumbnail(asset_id)
+        self.statusBar().showMessage("Asset preview regenerated", 4000)
 
     def active_project(self) -> Project | None:
         """Return the currently open Project, if any."""

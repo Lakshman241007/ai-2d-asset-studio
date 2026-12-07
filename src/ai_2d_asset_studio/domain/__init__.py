@@ -12,6 +12,14 @@ from ai_2d_asset_studio.domain.job import (
     JobRecord,
     JobStatus,
 )
+from ai_2d_asset_studio.domain.media_metadata import (
+    ImportStatus,
+    IngestionLimits,
+    MediaKind,
+    MediaMetadata,
+    PreviewStatus,
+    sanitize_display_filename,
+)
 from ai_2d_asset_studio.domain.project import (
     CURRENT_SCHEMA_VERSION,
     Project,
@@ -29,13 +37,19 @@ __all__ = [
     "AssetStatus",
     "CURRENT_SCHEMA_VERSION",
     "CancellationToken",
+    "ImportStatus",
+    "IngestionLimits",
     "JobRecord",
     "JobStatus",
+    "MediaKind",
+    "MediaMetadata",
     "PERSPECTIVE_PRESETS",
+    "PreviewStatus",
     "Project",
     "ProjectDefaults",
     "TERMINAL_JOB_STATUSES",
     "resolve_project_root",
+    "sanitize_display_filename",
     "utc_now",
     "validate_project_name",
 ]

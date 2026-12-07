@@ -8,7 +8,9 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
+from ai_2d_asset_studio.application.asset_service import AssetService
 from ai_2d_asset_studio.application.job_service import JobService
+from ai_2d_asset_studio.application.media_import_service import MediaImportService
 from ai_2d_asset_studio.application.project_service import ProjectService
 from ai_2d_asset_studio.infrastructure.config import AppConfig, load_config
 from ai_2d_asset_studio.infrastructure.logging_setup import configure_logging
@@ -55,10 +57,14 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     )
     project_service = ProjectService(recent_store=recent_store)
     job_service = JobService()
+    asset_service = AssetService()
+    import_service = MediaImportService()
     window = MainWindow(
         config=config,
         project_service=project_service,
         job_service=job_service,
+        asset_service=asset_service,
+        import_service=import_service,
     )
     return app, window, config
 

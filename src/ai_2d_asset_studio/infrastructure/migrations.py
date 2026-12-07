@@ -73,6 +73,47 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=3,
+        description="Extend assets table with Phase 2 media metadata, provenance, and indexes",
+        statements=(
+            "ALTER TABLE assets ADD COLUMN original_filename TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN managed_relative_path TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN media_kind TEXT NOT NULL DEFAULT 'unknown'",
+            "ALTER TABLE assets ADD COLUMN extension TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN mime_type TEXT",
+            "ALTER TABLE assets ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE assets ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN width INTEGER",
+            "ALTER TABLE assets ADD COLUMN height INTEGER",
+            "ALTER TABLE assets ADD COLUMN color_mode TEXT",
+            "ALTER TABLE assets ADD COLUMN has_alpha INTEGER",
+            "ALTER TABLE assets ADD COLUMN is_animated INTEGER",
+            "ALTER TABLE assets ADD COLUMN duration_ms INTEGER",
+            "ALTER TABLE assets ADD COLUMN frame_count INTEGER",
+            "ALTER TABLE assets ADD COLUMN fps_numerator INTEGER",
+            "ALTER TABLE assets ADD COLUMN fps_denominator INTEGER",
+            "ALTER TABLE assets ADD COLUMN container_format TEXT",
+            "ALTER TABLE assets ADD COLUMN video_codec TEXT",
+            "ALTER TABLE assets ADD COLUMN audio_codec TEXT",
+            "ALTER TABLE assets ADD COLUMN import_status TEXT NOT NULL DEFAULT 'available'",
+            "ALTER TABLE assets ADD COLUMN preview_status TEXT NOT NULL DEFAULT 'pending'",
+            "ALTER TABLE assets ADD COLUMN warnings_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE assets ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE assets ADD COLUMN error_summary TEXT",
+            "ALTER TABLE assets ADD COLUMN imported_at TEXT NOT NULL DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS idx_assets_project_id ON assets(project_id)",
+            "CREATE INDEX IF NOT EXISTS idx_assets_project_kind ON assets(project_id, media_kind)",
+            (
+                "CREATE INDEX IF NOT EXISTS idx_assets_project_imported_at "
+                "ON assets(project_id, imported_at)"
+            ),
+            (
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_assets_unique_project_sha256 "
+                "ON assets(project_id, sha256) WHERE sha256 != ''"
+            ),
+        ),
+    ),
 )
 
 LATEST_DB_SCHEMA_VERSION = MIGRATIONS[-1].version

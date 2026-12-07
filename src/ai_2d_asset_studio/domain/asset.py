@@ -1,11 +1,18 @@
-"""Minimal Asset domain model foundation (Phase 0, FR-004)."""
+"""Asset domain model and lifecycle enums (Phase 0/1 preserved, extended in Phase 2)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from pathlib import PurePosixPath
 
+from ai_2d_asset_studio.domain.media_metadata import (
+    ImportStatus,
+    MediaKind,
+    MediaMetadata,
+    PreviewStatus,
+)
 from ai_2d_asset_studio.domain.project import utc_now
 from ai_2d_asset_studio.shared.errors import ValidationError
 
@@ -33,7 +40,7 @@ class AssetStatus(StrEnum):
 
 @dataclass(slots=True)
 class Asset:
-    """Core Asset domain record (full registry UI/service deferred to Phase 2)."""
+    """Core Asset domain record with Phase 2 source media provenance and metadata."""
 
     id: str
     project_id: str
@@ -46,6 +53,21 @@ class Asset:
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
 
+    # Phase 2 source ingestion & metadata fields
+    original_filename: str = ""
+    managed_relative_path: str = ""
+    media_kind: MediaKind = MediaKind.UNKNOWN
+    extension: str = ""
+    mime_type: str | None = None
+    byte_size: int = 0
+    sha256: str = ""
+    metadata: MediaMetadata = field(default_factory=MediaMetadata)
+    import_status: ImportStatus = ImportStatus.AVAILABLE
+    preview_status: PreviewStatus = PreviewStatus.PENDING
+    warnings: tuple[str, ...] = ()
+    error_summary: str | None = None
+    imported_at: datetime = field(default_factory=utc_now)
+
     def __post_init__(self) -> None:
         if not self.id.strip():
             raise ValidationError("Asset ID cannot be empty.")
@@ -53,3 +75,14 @@ class Asset:
             raise ValidationError("Asset project_id cannot be empty.")
         if not self.name.strip():
             raise ValidationError("Asset name cannot be empty.")
+        if self.byte_size < 0:
+            raise ValidationError("Asset byte_size cannot be negative.")
+        if self.managed_relative_path:
+            if (
+                self.managed_relative_path.startswith(("/", "\\"))
+                or ":" in self.managed_relative_path
+            ):
+                raise ValidationError("managed_relative_path must be a relative path.")
+            parts = PurePosixPath(self.managed_relative_path.replace("\\", "/")).parts
+            if ".." in parts:
+                raise ValidationError("managed_relative_path cannot contain '..'.")

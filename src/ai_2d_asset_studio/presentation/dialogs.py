@@ -11,7 +11,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -19,7 +22,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ai_2d_asset_studio.application.media_import_service import ImportSummary
 from ai_2d_asset_studio.domain.art_bible import ART_STYLE_PRESETS, PERSPECTIVE_PRESETS
+from ai_2d_asset_studio.domain.asset import AssetCategory
 from ai_2d_asset_studio.domain.project import ProjectDefaults
 from ai_2d_asset_studio.shared.errors import ValidationError
 
@@ -127,3 +132,68 @@ class CreateProjectDialog(QDialog):
             target_engine=self._engine_combo.currentText(),
             fps=self._fps_spin.value(),
         )
+
+
+class ImportSummaryDialog(QDialog):
+    """Pre-import validation summary dialog before copying files into the project."""
+
+    def __init__(self, summary: ImportSummary, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Import Media Summary")
+        self.setMinimumSize(620, 440)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        counts = QLabel(
+            f"Accepted: {summary.accepted_count}   •   "
+            f"Warnings: {summary.warning_count}   •   "
+            f"Duplicates: {summary.duplicate_count}   •   "
+            f"Rejected: {summary.rejected_count}"
+        )
+        counts.setObjectName("CardTitleLabel")
+        layout.addWidget(counts)
+
+        cat_row = QHBoxLayout()
+        cat_row.addWidget(QLabel("Assign Category:"))
+        self._category_combo = QComboBox()
+        for cat in AssetCategory:
+            self._category_combo.addItem(cat.value.title(), cat)
+        default_idx = self._category_combo.findData(AssetCategory.ITEM)
+        if default_idx >= 0:
+            self._category_combo.setCurrentIndex(default_idx)
+        cat_row.addWidget(self._category_combo)
+        cat_row.addStretch(1)
+        layout.addLayout(cat_row)
+
+        list_widget = QListWidget()
+        for c in summary.candidates:
+            dims = (
+                f" ({c.metadata.width}x{c.metadata.height})"
+                if c.metadata.width and c.metadata.height
+                else ""
+            )
+            item = QListWidgetItem(
+                f"[{c.decision.value.upper()}] {c.original_filename}{dims}\n    {c.reason}"
+            )
+            list_widget.addItem(item)
+        layout.addWidget(list_widget, stretch=1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setObjectName("PrimaryButton")
+            importable = len(summary.importable_candidates)
+            ok_btn.setText(f"Import ({importable})")
+            ok_btn.setEnabled(importable > 0)
+
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def selected_category(self) -> AssetCategory:
+        """Return the chosen AssetCategory for imported items."""
+        data = self._category_combo.currentData()
+        return data if isinstance(data, AssetCategory) else AssetCategory.ITEM

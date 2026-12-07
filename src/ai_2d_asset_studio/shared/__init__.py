@@ -3,6 +3,7 @@
 from ai_2d_asset_studio.shared.errors import (
     ConfigurationError,
     CorruptProjectError,
+    DuplicateAssetError,
     ProjectAlreadyExistsError,
     ProjectNotFoundError,
     StorageError,
@@ -14,6 +15,7 @@ from ai_2d_asset_studio.shared.errors import (
 __all__ = [
     "ConfigurationError",
     "CorruptProjectError",
+    "DuplicateAssetError",
     "ProjectAlreadyExistsError",
     "ProjectNotFoundError",
     "StorageError",
